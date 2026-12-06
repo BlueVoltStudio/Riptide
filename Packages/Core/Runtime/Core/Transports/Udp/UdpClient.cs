@@ -22,6 +22,8 @@ namespace Riptide.Transports.Udp
 
         /// <summary>The connection to the server.</summary>
         private UdpConnection udpConnection;
+        /// <summary>The event data reused for every received packet.</summary>
+        private readonly DataReceivedEventArgs receivedArgs = new DataReceivedEventArgs(null, 0, null);
 
         /// <inheritdoc/>
         public UdpClient(SocketMode mode = SocketMode.Both, int socketBufferSize = DefaultSocketBufferSize) : base(mode, socketBufferSize) { }
@@ -49,9 +51,10 @@ namespace Riptide.Transports.Udp
                 return false;
             }
 
-            OpenSocket();
+            IPEndPoint serverEndPoint = new IPEndPoint(mode == SocketMode.IPv4Only ? ip : ip.MapToIPv6(), port);
+            OpenSocket(serverEndPoint: serverEndPoint);
 
-            connection = udpConnection = new UdpConnection(new IPEndPoint(mode == SocketMode.IPv4Only ? ip : ip.MapToIPv6(), port), this);
+            connection = udpConnection = new UdpConnection(serverEndPoint, this);
             OnConnected(); // UDP is connectionless, so from the transport POV everything is immediately ready to send/receive data
             return true;
         }
@@ -104,8 +107,11 @@ namespace Riptide.Transports.Udp
         /// <inheritdoc/>
         protected override void OnDataReceived(byte[] dataBuffer, int amount, IPEndPoint fromEndPoint)
         {
-            if (udpConnection.RemoteEndPoint.Equals(fromEndPoint) && !udpConnection.IsNotConnected)
-                DataReceived?.Invoke(this, new DataReceivedEventArgs(dataBuffer, amount, udpConnection));
+            if ((fromEndPoint == null || udpConnection.RemoteEndPoint.Equals(fromEndPoint)) && !udpConnection.IsNotConnected)
+            {
+                receivedArgs.Set(dataBuffer, amount, udpConnection);
+                DataReceived?.Invoke(this, receivedArgs);
+            }
         }
     }
 }

@@ -6,6 +6,7 @@
 using System;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 
 namespace Riptide.Transports.Udp
 {
@@ -41,8 +42,10 @@ namespace Riptide.Transports.Udp
         private Socket socket;
         /// <summary>Whether or not the transport is running.</summary>
         private bool isRunning;
-        /// <summary>A reusable endpoint.</summary>
+        /// <summary>A reusable endpoint. Unused when the socket is connected.</summary>
         private EndPoint remoteEndPoint;
+        /// <summary>Whether the socket is connected to a single remote endpoint, which makes sends and receives endpoint-free.</summary>
+        private bool isConnectedSocket;
 
         /// <summary>Initializes the transport.</summary>
         /// <param name="mode">Whether to create an IPv4 only, IPv6 only, or dual-mode socket.</param>
@@ -66,7 +69,8 @@ namespace Riptide.Transports.Udp
         /// <summary>Opens the socket and starts the transport.</summary>
         /// <param name="listenAddress">The IP address to bind the socket to, if any.</param>
         /// <param name="port">The port to bind the socket to.</param>
-        protected void OpenSocket(IPAddress listenAddress = null, ushort port = 0)
+        /// <param name="serverEndPoint">If set, connects the socket to this endpoint so only its datagrams are received and nothing is allocated per packet.</param>
+        protected void OpenSocket(IPAddress listenAddress = null, ushort port = 0, IPEndPoint serverEndPoint = null)
         {
             if (isRunning)
                 CloseSocket();
@@ -84,7 +88,40 @@ namespace Riptide.Transports.Udp
             socket.Bind(new IPEndPoint(listenAddress == null ? any : listenAddress, port));
             remoteEndPoint = new IPEndPoint(any, 0);
 
+            isConnectedSocket = serverEndPoint != null && TryConnectSocket(serverEndPoint);
+
             isRunning = true;
+        }
+
+        /// <summary>Connects the socket to <paramref name="serverEndPoint"/>. On failure the socket stays unconnected and behaves as before, so the handshake timeout reports the problem.</summary>
+        private bool TryConnectSocket(IPEndPoint serverEndPoint)
+        {
+            DisableConnectionResetReports();
+            try
+            {
+                socket.Connect(serverEndPoint);
+                return true;
+            }
+            catch (SocketException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Stops Windows from failing later receives and sends with a connection reset after an ICMP port-unreachable, so disconnects keep coming from the timeout.</summary>
+        private void DisableConnectionResetReports()
+        {
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                return;
+
+            const int SioUdpConnReset = -1744830452;
+            try
+            {
+                socket.IOControl((IOControlCode)SioUdpConnReset, new byte[] { 0, 0, 0, 0 }, null);
+            }
+            catch (Exception ex) when (ex is SocketException || ex is PlatformNotSupportedException || ex is NotSupportedException)
+            {
+            }
         }
 
         /// <summary>Closes the socket and stops the transport.</summary>
@@ -111,7 +148,9 @@ namespace Riptide.Transports.Udp
                 {
                     // Not socket.Available: on Linux it's the size of the next datagram, so an empty one would block the queue
                     if (socket.Poll(0, SelectMode.SelectRead))
-                        byteCount = socket.ReceiveFrom(receivedData, SocketFlags.None, ref remoteEndPoint);
+                        byteCount = isConnectedSocket
+                            ? socket.Receive(receivedData, SocketFlags.None)
+                            : socket.ReceiveFrom(receivedData, SocketFlags.None, ref remoteEndPoint);
                     else
                         tryReceiveMore = false;
                 }
@@ -125,6 +164,7 @@ namespace Riptide.Transports.Udp
                             isRunning = false;
                             break;
                         case SocketError.ConnectionReset:
+                        case SocketError.ConnectionRefused:
                             tryReceiveMore = true;
                             break;
                         case SocketError.MessageSize:
@@ -146,7 +186,7 @@ namespace Riptide.Transports.Udp
                 }
 
                 if (byteCount > 0)
-                    OnDataReceived(receivedData, byteCount, (IPEndPoint)remoteEndPoint);
+                    OnDataReceived(receivedData, byteCount, isConnectedSocket ? null : (IPEndPoint)remoteEndPoint);
             }
         }
 
@@ -159,7 +199,12 @@ namespace Riptide.Transports.Udp
             try
             {
                 if (isRunning)
-                    socket.SendTo(dataBuffer, numBytes, SocketFlags.None, toEndPoint);
+                {
+                    if (isConnectedSocket)
+                        socket.Send(dataBuffer, numBytes, SocketFlags.None);
+                    else
+                        socket.SendTo(dataBuffer, numBytes, SocketFlags.None, toEndPoint);
+                }
             }
             catch (SocketException)
             {
@@ -172,7 +217,7 @@ namespace Riptide.Transports.Udp
         /// <summary>Handles received data.</summary>
         /// <param name="dataBuffer">A byte array containing the received data.</param>
         /// <param name="amount">The number of bytes in <paramref name="dataBuffer"/> used by the received data.</param>
-        /// <param name="fromEndPoint">The endpoint from which the data was received.</param>
+        /// <param name="fromEndPoint">The endpoint from which the data was received. Null when the socket is connected, since the sender is then always the one remote endpoint.</param>
         protected abstract void OnDataReceived(byte[] dataBuffer, int amount, IPEndPoint fromEndPoint);
 
         /// <summary>Invokes the <see cref="Disconnected"/> event.</summary>
