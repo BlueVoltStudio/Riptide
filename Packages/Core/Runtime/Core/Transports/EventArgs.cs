@@ -23,17 +23,23 @@ namespace Riptide.Transports
     public class DataReceivedEventArgs
     {
         /// <summary>An array containing the received data.</summary>
-        public readonly byte[] DataBuffer;
+        public byte[] DataBuffer { get; private set; }
         /// <summary>The number of bytes that were received.</summary>
-        public readonly int Amount;
+        public int Amount { get; private set; }
         /// <summary>The connection which the data was received from.</summary>
-        public readonly Connection FromConnection;
+        public Connection FromConnection { get; private set; }
 
         /// <summary>Initializes event data.</summary>
         /// <param name="dataBuffer">An array containing the received data.</param>
         /// <param name="amount">The number of bytes that were received.</param>
         /// <param name="fromConnection">The connection which the data was received from.</param>
         public DataReceivedEventArgs(byte[] dataBuffer, int amount, Connection fromConnection)
+        {
+            Set(dataBuffer, amount, fromConnection);
+        }
+
+        /// <summary>Reuses this instance for the next packet. Handlers must not keep it past the event.</summary>
+        internal void Set(byte[] dataBuffer, int amount, Connection fromConnection)
         {
             DataBuffer = dataBuffer;
             Amount = amount;
